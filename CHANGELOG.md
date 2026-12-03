@@ -6,6 +6,19 @@ From 1.3.0 on, release-please writes the entry for each release from the Convent
 to `main`: `feat` makes a minor release, `fix`, `perf` and `deps` a patch release, and `feat!` or a
 `BREAKING CHANGE:` footer a major release. Explain behaviour changes in the commit body and the pull request.
 
+## [1.3.0](https://github.com/dosaic/dosaic/compare/1.2.53...1.3.0) (2026-12-03)
+
+
+### Features
+
+* **hangfire:** idle workers share one poll per queue and server ([87f34fe](https://github.com/dosaic/dosaic/commit/87f34fed8892007383666db25fdb5152edff13d0))
+* **hangfire:** idle workers share one poll per queue and server ([221d00d](https://github.com/dosaic/dosaic/commit/221d00d071ca68aff4a93fa877904dcaf116bf29))
+
+
+### Bug Fixes
+
+* **hangfire:** address shared-poll review feedback ([399137d](https://github.com/dosaic/dosaic/commit/399137dd4bf60c511a93d0b20ac67d7eb92d8a7e))
+
 ## 1.3.0 — details
 
 ### Features
