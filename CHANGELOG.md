@@ -2,7 +2,11 @@
 
 All Dosaic packages are released together under one version.
 
-## Unreleased (next: 1.2.54)
+From 1.3.0 on, release-please writes the entry for each release from the Conventional Commit messages merged
+to `main`: `feat` makes a minor release, `fix`, `perf` and `deps` a patch release, and `feat!` or a
+`BREAKING CHANGE:` footer a major release. Explain behaviour changes in the commit body and the pull request.
+
+## 1.3.0 — details
 
 ### Features
 
@@ -34,7 +38,7 @@ All Dosaic packages are released together under one version.
   the status code, like a request that matches no endpoint. A denied request gets the same 404 as any unknown
   path: with the default `ExceptionMiddleware` that is the `ErrorResponse` JSON body, without it an empty body.
 
-## Unreleased (next: 1.2.52)
+## 1.2.52
 
 An application that sets none of the new keys and implements no `ConfigureDashboard` behaves as in 1.2.51, with
 the exceptions listed under "Behaviour changes".
@@ -83,7 +87,7 @@ the exceptions listed under "Behaviour changes".
 - `Dosaic.Plugins.Authorization.Zitadel`: `ZitadelConfiguration.CookieToken`
   (`ZitadelCookieTokenConfiguration`) and `ZitadelConfiguration.MapProjectRoles`.
 
-## Unreleased (next: 1.2.50)
+## 1.2.51
 
 An application that sets `telemetry:endpoint` and valid `npgsql` connection keys behaves as in 1.2.49, with
 the exceptions listed under "Behaviour changes".
