@@ -25,6 +25,12 @@ namespace Dosaic.Plugins.Jobs.Hangfire.Fetching
         /// <summary><see cref="Stopwatch" /> timestamp before which the queue is not asked again; 0 = ask now.</summary>
         private long _nextPollAt;
 
+        /// <summary><see cref="Stopwatch" /> timestamp at which the last round trip started.</summary>
+        private long _lastPollStartedAt;
+
+        /// <summary>Whether the last round trip threw; the schedule is then binding for every worker.</summary>
+        private bool _lastPollFailed;
+
         /// <summary>
         ///     Buffered entries are already marked as fetched but not yet owned by a
         ///     <see cref="PrefetchedJob" />, so nothing else would renew their invisibility window.
@@ -47,15 +53,18 @@ namespace Dosaic.Plugins.Jobs.Hangfire.Fetching
         ///     back empty, nobody asks the database again before <see cref="PrefetchSettings.PollInterval" /> has
         ///     passed, so an idle queue costs one query per interval and server instead of one per worker. A round
         ///     trip that found jobs reopens the schedule and wakes the waiting workers, so a backlog is drained
-        ///     as fast as before.
+        ///     as fast as before. A worker coming back from a job asks once on its own, see
+        ///     <see cref="NotPolledSince" />.
         /// </summary>
         public IFetchedJob Fetch(string[] queues, CancellationToken cancellationToken)
         {
             try
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                using var wakeOnCancel = cancellationToken.Register(WakeWaitingWorkers);
-                return new PrefetchedJob(_client, Next(queues, cancellationToken), _settings.SlidingKeepAliveInterval);
+                var calledAt = Stopwatch.GetTimestamp();
+                using var wakeOnCancel = cancellationToken.Register(WakeWaitingWorkersInBackground);
+                return new PrefetchedJob(_client, Next(queues, calledAt, cancellationToken),
+                    _settings.SlidingKeepAliveInterval);
             }
             catch (OperationCanceledException)
             {
@@ -65,7 +74,7 @@ namespace Dosaic.Plugins.Jobs.Hangfire.Fetching
             }
         }
 
-        private PrefetchedQueueEntry Next(string[] queues, CancellationToken cancellationToken)
+        private PrefetchedQueueEntry Next(string[] queues, long calledAt, CancellationToken cancellationToken)
         {
             lock (_gate)
             {
@@ -74,9 +83,9 @@ namespace Dosaic.Plugins.Jobs.Hangfire.Fetching
                     cancellationToken.ThrowIfCancellationRequested();
                     if (_buffer.TryDequeue(out var buffered)) return buffered;
                     var now = Stopwatch.GetTimestamp();
-                    if (!_disposed && now >= _nextPollAt)
+                    if (!_disposed && (now >= _nextPollAt || NotPolledSince(calledAt)))
                     {
-                        if (FillBuffer(queues, now)) continue;
+                        if (FillBuffer(queues)) continue;
                         now = Stopwatch.GetTimestamp();
                     }
 
@@ -86,9 +95,19 @@ namespace Dosaic.Plugins.Jobs.Hangfire.Fetching
             }
         }
 
+        /// <summary>
+        ///     Whether no round trip has started since the worker called <see cref="Fetch" />. A worker coming back
+        ///     from a job then asks at once instead of waiting behind the shared schedule: the job may have
+        ///     enqueued its successor or a continuation, which an earlier empty round trip could not see. Idle
+        ///     workers stay inside <see cref="Next" />, so they are not affected. Not while the database is
+        ///     failing, so an outage is still asked once per interval.
+        /// </summary>
+        private bool NotPolledSince(long calledAt) => !_lastPollFailed && _lastPollStartedAt < calledAt;
+
         /// <summary>Runs under <see cref="_gate" />, so at most one round trip per prefetcher is in flight.</summary>
-        private bool FillBuffer(string[] queues, long now)
+        private bool FillBuffer(string[] queues)
         {
+            _lastPollStartedAt = Stopwatch.GetTimestamp();
             IReadOnlyList<PrefetchedQueueEntry> entries;
             try
             {
@@ -96,14 +115,17 @@ namespace Dosaic.Plugins.Jobs.Hangfire.Fetching
             }
             catch
             {
-                // a failing database is not asked again by every waiting worker at once either
-                _nextPollAt = now + PollIntervalTicks;
+                // a failing database is not asked again by every waiting worker at once either; the interval
+                // counts from the end of the round trip, which may itself have run into a timeout
+                _lastPollFailed = true;
+                _nextPollAt = Stopwatch.GetTimestamp() + PollIntervalTicks;
                 throw;
             }
 
+            _lastPollFailed = false;
             if (entries.Count == 0)
             {
-                _nextPollAt = now + PollIntervalTicks;
+                _nextPollAt = Stopwatch.GetTimestamp() + PollIntervalTicks;
                 return false;
             }
 
@@ -116,10 +138,15 @@ namespace Dosaic.Plugins.Jobs.Hangfire.Fetching
 
         private long PollIntervalTicks => (long)(_settings.PollInterval.TotalSeconds * Stopwatch.Frequency);
 
-        private void WakeWaitingWorkers()
-        {
-            lock (_gate) Monitor.PulseAll(_gate);
-        }
+        /// <summary>
+        ///     Runs on the thread pool, not on the thread that cancels the token: a round trip in flight holds
+        ///     <see cref="_gate" />, and <see cref="CancellationTokenSource.Cancel()" /> should not wait for it.
+        /// </summary>
+        private void WakeWaitingWorkersInBackground() =>
+            ThreadPool.UnsafeQueueUserWorkItem(static gate =>
+            {
+                lock (gate) Monitor.PulseAll(gate);
+            }, _gate, preferLocal: false);
 
         public void Dispose()
         {

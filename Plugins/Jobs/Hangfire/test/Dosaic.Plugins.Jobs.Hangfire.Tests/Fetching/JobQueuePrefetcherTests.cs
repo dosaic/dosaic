@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
 using AwesomeAssertions;
 using Dosaic.Plugins.Jobs.Hangfire.Fetching;
 using NSubstitute;
@@ -125,22 +127,41 @@ namespace Dosaic.Plugins.Jobs.Hangfire.Tests.Fetching
                 }
             }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
 
+        private int FetchCalls() =>
+            _client.ReceivedCalls().Count(x => x.GetMethodInfo().Name == nameof(IJobQueueClient.Fetch));
+
+        // the substitute serves whatever the test has enqueued, at most `limit` entries per round trip
+        private ConcurrentQueue<PrefetchedQueueEntry> ServeFromQueue()
+        {
+            var queue = new ConcurrentQueue<PrefetchedQueueEntry>();
+            _client.Fetch(Arg.Any<string[]>(), Arg.Any<int>(), Arg.Any<TimeSpan>()).Returns(call =>
+            {
+                var entries = new List<PrefetchedQueueEntry>();
+                while (entries.Count < call.ArgAt<int>(1) && queue.TryDequeue(out var entry)) entries.Add(entry);
+                return entries;
+            });
+            return queue;
+        }
+
         [Test]
         public async Task AnIdleQueueIsAskedOncePerIntervalNoMatterHowManyWorkersWait()
         {
             _client.Fetch(Arg.Any<string[]>(), Arg.Any<int>(), Arg.Any<TimeSpan>()).Returns([]);
             using var prefetcher = new JobQueuePrefetcher(_client, Polling(1, TimeSpan.FromMilliseconds(300)));
-            using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(1000));
-            var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
 
             var workers = Enumerable.Range(0, 20).Select(_ => FetchInBackground(prefetcher, cts.Token)).ToArray();
+            // every worker has entered by now and made at most its own first round trip
+            await Task.Delay(150);
+            var settled = FetchCalls();
+            var stopwatch = Stopwatch.StartNew();
+            cts.CancelAfter(TimeSpan.FromMilliseconds(1000));
             var results = await Task.WhenAll(workers);
 
             results.Should().AllBeAssignableTo<OperationCanceledException>();
             // one round trip per started interval; 20 workers polling on their own would ask 20 times as often
             var intervals = (int)(stopwatch.ElapsedMilliseconds / 300) + 1;
-            _client.ReceivedCalls().Count(x => x.GetMethodInfo().Name == nameof(IJobQueueClient.Fetch))
-                .Should().BeInRange(1, intervals + 1);
+            (FetchCalls() - settled).Should().BeInRange(1, intervals + 1);
         }
 
         [Test]
@@ -149,7 +170,7 @@ namespace Dosaic.Plugins.Jobs.Hangfire.Tests.Fetching
             _client.Fetch(Arg.Any<string[]>(), 1, Arg.Any<TimeSpan>())
                 .Returns([Entry(10, 100)], [Entry(11, 101)], [Entry(12, 102)], []);
             using var prefetcher = new JobQueuePrefetcher(_client, Polling(1, TimeSpan.FromSeconds(30)));
-            var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+            var stopwatch = Stopwatch.StartNew();
 
             var jobIds = Enumerable.Range(0, 3)
                 .Select(_ => prefetcher.Fetch(["bulk"], CancellationToken.None).JobId).ToList();
@@ -159,18 +180,46 @@ namespace Dosaic.Plugins.Jobs.Hangfire.Tests.Fetching
         }
 
         [Test]
+        public async Task AWorkerBackFromAJobAsksAtOnceForTheJobItEnqueued()
+        {
+            var queue = ServeFromQueue();
+            queue.Enqueue(Entry(10, 100));
+            using var prefetcher = new JobQueuePrefetcher(_client, Polling(1, TimeSpan.FromSeconds(30)));
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            prefetcher.Fetch(["bulk"], cts.Token).JobId.Should().Be("100");
+
+            // an idle worker finds the queue empty and closes the schedule for 30 s
+            var idle = FetchInBackground(prefetcher, cts.Token);
+            SpinWait.SpinUntil(() => FetchCalls() == 2, TimeSpan.FromSeconds(5)).Should().BeTrue();
+            // the job enqueues its successor, and its worker comes back for the next job
+            queue.Enqueue(Entry(11, 101));
+            var stopwatch = Stopwatch.StartNew();
+
+            prefetcher.Fetch(["bulk"], cts.Token).JobId.Should().Be("101");
+
+            stopwatch.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(5));
+            idle.IsCompleted.Should().BeFalse();
+            await cts.CancelAsync();
+            (await idle).Should().BeAssignableTo<OperationCanceledException>();
+        }
+
+        [Test]
         public async Task WaitingWorkersAreWokenWhenARoundTripFindsJobs()
         {
-            _client.Fetch(Arg.Any<string[]>(), 3, Arg.Any<TimeSpan>())
-                .Returns([], [Entry(10, 100), Entry(11, 101), Entry(12, 102)], []);
-            using var prefetcher = new JobQueuePrefetcher(_client, Polling(3, TimeSpan.FromMilliseconds(200)));
+            var queue = ServeFromQueue();
+            using var prefetcher = new JobQueuePrefetcher(_client, Polling(3, TimeSpan.FromSeconds(30)));
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            var idle = Enumerable.Range(0, 2).Select(_ => FetchInBackground(prefetcher, cts.Token)).ToArray();
+            await Task.Delay(100);
+            var calls = FetchCalls();
 
-            var workers = Enumerable.Range(0, 3).Select(_ => FetchInBackground(prefetcher, cts.Token)).ToArray();
-            var results = await Task.WhenAll(workers);
+            foreach (var entry in new[] { Entry(10, 100), Entry(11, 101), Entry(12, 102) }) queue.Enqueue(entry);
+            prefetcher.Fetch(["bulk"], cts.Token).JobId.Should().Be("100");
+            var results = await Task.WhenAll(idle);
 
+            // the idle workers would sleep for 30 s, but the round trip that found jobs wakes them
             results.Should().AllSatisfy(x => x.Should().BeNull());
-            _client.Received(2).Fetch(Arg.Any<string[]>(), 3, Arg.Any<TimeSpan>());
+            FetchCalls().Should().Be(calls + 1);
         }
 
         [Test]
@@ -179,14 +228,65 @@ namespace Dosaic.Plugins.Jobs.Hangfire.Tests.Fetching
             _client.Fetch(Arg.Any<string[]>(), Arg.Any<int>(), Arg.Any<TimeSpan>())
                 .Returns(_ => throw new InvalidOperationException("database down"));
             using var prefetcher = new JobQueuePrefetcher(_client, Polling(1, TimeSpan.FromSeconds(30)));
-            using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(300));
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
 
             var workers = Enumerable.Range(0, 5).Select(_ => FetchInBackground(prefetcher, cts.Token)).ToArray();
+            // the others wait for 30 s, so the first worker done is the one whose round trip failed
+            (await await Task.WhenAny(workers)).Should().BeOfType<InvalidOperationException>();
+            await cts.CancelAsync();
             var results = await Task.WhenAll(workers);
 
             results.Count(x => x is InvalidOperationException).Should().Be(1);
             results.Count(x => x is OperationCanceledException).Should().Be(4);
             _client.ReceivedWithAnyArgs(1).Fetch(default, default, default);
+        }
+
+        [Test]
+        public async Task TheBackOffAfterAFailureCountsFromTheEndOfTheRoundTrip()
+        {
+            // the round trip runs into a timeout that is longer than the poll interval
+            _client.Fetch(Arg.Any<string[]>(), Arg.Any<int>(), Arg.Any<TimeSpan>()).Returns(_ =>
+            {
+                Thread.Sleep(700);
+                throw new InvalidOperationException("timeout");
+            });
+            using var prefetcher = new JobQueuePrefetcher(_client, Polling(1, TimeSpan.FromMilliseconds(500)));
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+
+            var workers = Enumerable.Range(0, 2).Select(_ => FetchInBackground(prefetcher, cts.Token)).ToArray();
+            (await await Task.WhenAny(workers)).Should().BeOfType<InvalidOperationException>();
+            await cts.CancelAsync();
+            var results = await Task.WhenAll(workers);
+
+            // the waiting worker did not take its turn the moment the first round trip gave up
+            results.Count(x => x is OperationCanceledException).Should().Be(1);
+            _client.ReceivedWithAnyArgs(1).Fetch(default, default, default);
+        }
+
+        [Test]
+        public async Task CancellingDoesNotWaitForARoundTripInFlight()
+        {
+            using var roundTripMayEnd = new ManualResetEventSlim();
+            _client.Fetch(Arg.Any<string[]>(), Arg.Any<int>(), Arg.Any<TimeSpan>()).Returns(_ =>
+            {
+                roundTripMayEnd.Wait(TimeSpan.FromSeconds(10));
+                return [];
+            });
+            using var prefetcher = new JobQueuePrefetcher(_client, Polling(1, TimeSpan.FromSeconds(30)));
+            using var fetching = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            using var waiting = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            var inFlight = FetchInBackground(prefetcher, fetching.Token);
+            SpinWait.SpinUntil(() => FetchCalls() == 1, TimeSpan.FromSeconds(5)).Should().BeTrue();
+            var waiter = FetchInBackground(prefetcher, waiting.Token);
+            await Task.Delay(50);
+
+            var cancelled = Task.Run(waiting.Cancel).Wait(TimeSpan.FromSeconds(2));
+            roundTripMayEnd.Set();
+
+            cancelled.Should().BeTrue();
+            (await waiter).Should().BeAssignableTo<OperationCanceledException>();
+            await fetching.CancelAsync();
+            (await inFlight).Should().BeAssignableTo<OperationCanceledException>();
         }
 
         [Test]
