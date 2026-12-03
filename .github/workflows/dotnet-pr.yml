@@ -61,7 +61,8 @@ jobs:
           report-name: '.NET Code Coverage'      # Default: Code Coverage Results
           check-name: 'dotnet code coverage'            # Default: code coverage
           create-status-check: true                     # Default: true
-          create-pr-comment: true                     # Default: true
+          # A dispatched run (the release PR, see dotnet-release.yml) has no pull request to comment on.
+          create-pr-comment: ${{ github.event_name == 'pull_request' }}
           update-comment-if-one-exists: true            # Default: true
           update-comment-key: 'dotnet'                  # Default: N/A, used to further identify a comment to update if this action is used more than once in a workflow
           ignore-threshold-failures: false              # Default: false

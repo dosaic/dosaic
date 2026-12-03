@@ -1,31 +1,77 @@
 name: dotnet-release
+# release-please keeps a release PR open with the next version and changelog, derived from the
+# Conventional Commits merged to main. Merging that PR tags the release, creates the GitHub release,
+# and publishes the NuGet packages from this workflow.
+#
+# Publishing runs in this workflow, right after release-please reports a created release, rather than
+# on `release: published`, so it does not depend on which token created the release. The file name is
+# kept because the nuget.org trusted publishing policy is bound to it.
+#
+# release-please works with GITHUB_TOKEN, and pushes made with GITHUB_TOKEN start no `pull_request`
+# workflows. workflow_dispatch is the exception, so every time release-please opens or updates the
+# release PR, dotnet-pr is dispatched on the PR branch and its checks show up on the PR.
 on:
-  release:
-    types:
-      - published
+  push:
+    branches: [ "main" ]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing release tag to (re)publish to nuget.org, e.g. 1.3.0'
+        required: true
+        type: string
 permissions:
-  contents: write
-  issues: read
-  checks: write
-  pull-requests: write
-  id-token: write
+  contents: read
+concurrency:
+  group: dotnet-release
+  cancel-in-progress: false
 jobs:
-  build:
+  release-please:
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
+    permissions:
+      actions: write
+      contents: write
+      issues: write
+      pull-requests: write
+    outputs:
+      release_created: ${{ steps.release.outputs.release_created }}
+      tag_name: ${{ steps.release.outputs.tag_name }}
+    steps:
+      - name: release-please
+        id: release
+        uses: googleapis/release-please-action@v5
+        with:
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+
+      - name: run CI on the release PR
+        if: steps.release.outputs.prs_created == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ fromJSON(steps.release.outputs.pr).headBranchName }}
+        run: gh workflow run dotnet-pr.yml --repo "$GITHUB_REPOSITORY" --ref "$BRANCH"
+
+  publish:
+    needs: release-please
+    # always() lets a manual run go ahead although release-please is skipped for it.
+    if: always() && (needs.release-please.outputs.release_created == 'true' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      NUGET_PKG_VERSION: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || needs.release-please.outputs.tag_name }}
     steps:
       - name: checkout
         uses: actions/checkout@v7
         with:
+          ref: refs/tags/${{ env.NUGET_PKG_VERSION }}
           fetch-depth: 0
 
       - name: setup
         uses: actions/setup-dotnet@v6
         with:
           dotnet-version: '10.0.x'
-
-      - name: retrieve version
-        id: version
-        run: echo "NUGET_PKG_VERSION=${{ github.event.release.tag_name }}" >> $GITHUB_ENV
 
       - name: install
         run: dotnet restore
@@ -49,4 +95,4 @@ jobs:
           user: fabian.bornschlegl
 
       - name: publish nuget packages
-        run: dotnet nuget push "**/publish/*.nupkg" -s 'https://api.nuget.org/v3/index.json' --api-key ${{ steps.nuget-login.outputs.NUGET_API_KEY }}
+        run: dotnet nuget push "**/publish/*.nupkg" -s 'https://api.nuget.org/v3/index.json' --api-key ${{ steps.nuget-login.outputs.NUGET_API_KEY }} --skip-duplicate

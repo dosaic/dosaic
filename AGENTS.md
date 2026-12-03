@@ -283,9 +283,19 @@ All workflows target **.NET 10.0.x** on **ubuntu-latest**.
 
 | Workflow | Trigger | Steps |
 |---|---|---|
-| `dotnet-pr.yml` | PR to main | restore → format check → build Release → test+coverage → publish results → coverage ≥80% |
+| `dotnet-pr.yml` | PR to main; dispatched by `dotnet-release.yml` for the release PR | restore → format check → build Release → test+coverage → publish results → coverage ≥80% |
 | `dotnet-main.yml` | Push to main | Same as PR + upload coverage artifact + job summary |
-| `dotnet-release.yml` | GitHub release | restore → format → build → test → `dotnet pack` → `dotnet nuget push` to nuget.org |
+| `dotnet-release.yml` | Push to main, manual | release-please opens/updates the release PR; merging it tags the release, creates the GitHub release, then restore → format → build → test → `dotnet pack` → `dotnet nuget push` to nuget.org. Manual run republishes an existing tag. |
+
+### Releases
+
+Releases are cut by [release-please](https://github.com/googleapis/release-please) (`release-please-config.json`,
+`.release-please-manifest.json`). Do not create GitHub releases or tags by hand and do not edit `CHANGELOG.md` for
+new releases: release-please writes both from the Conventional Commit messages on `main`. `feat` bumps minor,
+`fix` / `perf` / `deps` / `revert` bump patch, `feat!` or a `BREAKING CHANGE:` footer bumps major; `docs`, `chore`,
+`test`, `refactor`, `ci`, `build` and `style` are hidden and release nothing on their own. Put the detail a reader of the
+changelog needs (behaviour changes, migration steps) in the commit body and the PR description. To force a version,
+add a `Release-As: x.y.z` footer to a commit.
 
 ---
 
