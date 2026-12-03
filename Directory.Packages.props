@@ -2,9 +2,9 @@
   <PropertyGroup>
     <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
     <CentralPackageTransitivePinningEnabled>true</CentralPackageTransitivePinningEnabled>
-    <MicrosoftExtensionsVersion>10.0.14</MicrosoftExtensionsVersion>
+    <MicrosoftExtensionsVersion>10.0.15</MicrosoftExtensionsVersion>
     <MicrosoftAspNetCoreVersion>10.0.14</MicrosoftAspNetCoreVersion>
-    <MicrosoftEfCoreVersion>10.0.14</MicrosoftEfCoreVersion>
+    <MicrosoftEfCoreVersion>10.0.15</MicrosoftEfCoreVersion>
   </PropertyGroup>
   <ItemGroup>
     <PackageVersion Include="Allure.NUnit" Version="2.15.0" />
