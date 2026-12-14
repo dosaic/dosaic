@@ -6,6 +6,13 @@ From 1.3.0 on, release-please writes the entry for each release from the Convent
 to `main`: `feat` makes a minor release, `fix`, `perf` and `deps` a patch release, and `feat!` or a
 `BREAKING CHANGE:` footer a major release. Explain behaviour changes in the commit body and the pull request.
 
+## [1.3.1](https://github.com/dosaic/dosaic/compare/1.3.0...1.3.1) (2026-12-14)
+
+
+### Dependencies
+
+* Bump Microsoft.EntityFrameworkCore and 7 others ([3ddbd9f](https://github.com/dosaic/dosaic/commit/3ddbd9feda21bc4c5217645e859b3b245a20ac48))
+
 ## [1.3.0](https://github.com/dosaic/dosaic/compare/1.2.53...1.3.0) (2026-12-03)
 
 
