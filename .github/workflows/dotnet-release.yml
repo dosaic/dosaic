@@ -46,9 +46,11 @@ jobs:
 
       - name: run CI on the release PR
         if: steps.release.outputs.prs_created == 'true'
+        # The runner evaluates step env before the if, and `pr` is empty when no PR was created or
+        # updated, so fromJSON needs a fallback or the job fails on every push without a PR change.
         env:
           GH_TOKEN: ${{ github.token }}
-          BRANCH: ${{ fromJSON(steps.release.outputs.pr).headBranchName }}
+          BRANCH: ${{ fromJSON(steps.release.outputs.pr || '{}').headBranchName }}
         run: gh workflow run dotnet-pr.yml --repo "$GITHUB_REPOSITORY" --ref "$BRANCH"
 
   publish:
