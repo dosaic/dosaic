@@ -6,6 +6,14 @@ From 1.3.0 on, release-please writes the entry for each release from the Convent
 to `main`: `feat` makes a minor release, `fix`, `perf` and `deps` a patch release, and `feat!` or a
 `BREAKING CHANGE:` footer a major release. Explain behaviour changes in the commit body and the pull request.
 
+## [1.3.2](https://github.com/dosaic/dosaic/compare/1.3.1...1.3.2) (2026-12-21)
+
+
+### Dependencies
+
+* Bump AWSSDK.S3 from 4.1.3.1 to 4.1.100 ([#207](https://github.com/dosaic/dosaic/issues/207)) ([@dependabot](https://github.com/dependabot)[bot]) ([5d935c5](https://github.com/dosaic/dosaic/commit/5d935c56c230b51bdf0c50b047616e67e11f9682))
+* Bump Mapster from 10.0.14 to 10.0.15 ([#208](https://github.com/dosaic/dosaic/issues/208)) ([@dependabot](https://github.com/dependabot)[bot]) ([124342e](https://github.com/dosaic/dosaic/commit/124342e168394760c10fa00c6384ab0c2c551f98))
+
 ## [1.3.1](https://github.com/dosaic/dosaic/compare/1.3.0...1.3.1) (2026-12-14)
 
 
